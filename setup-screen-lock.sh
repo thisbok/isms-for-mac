@@ -1,9 +1,10 @@
 #!/bin/bash
 
 # =============================================================================
-# macOS ISMS 화면 잠금 및 자동 로그아웃 설정 스크립트
+# macOS ISMS 화면 잠금 설정 스크립트
 # =============================================================================
-# ISMS 인증 기준에 맞는 화면 보호기 및 자동 로그아웃 정책을 설정합니다.
+# ISMS 인증 기준에 맞는 화면 보호기 정책을 설정합니다.
+# (자동 로그아웃은 비활성화 - 화면 잠금만 사용)
 # 실행 방법: sudo ./setup-screen-lock.sh
 # =============================================================================
 
@@ -21,15 +22,42 @@ CURRENT_USER=$(stat -f "%Su" /dev/console)
 CURRENT_USER_HOME=$(eval echo ~$CURRENT_USER)
 
 echo "============================================="
-echo "macOS ISMS 화면 잠금 및 자동 로그아웃 설정"
+echo "macOS ISMS 화면 잠금 설정"
 echo "============================================="
 echo "대상 사용자: $CURRENT_USER"
+echo ""
+
+# -----------------------------------------------------------------------------
+# PC 유형 선택
+# -----------------------------------------------------------------------------
+echo "=== PC 유형 선택 ==="
+echo ""
+echo "1) 개인 PC - 화면 잠금만 적용 (자동 로그아웃 없음)"
+echo "2) 공용 PC - 화면 잠금 + 자동 로그아웃 적용"
+echo ""
+read -p "PC 유형을 선택하세요 (1 또는 2) [기본값: 1]: " PC_TYPE
+
+# 기본값 처리
+if [[ -z "$PC_TYPE" ]]; then
+    PC_TYPE=1
+fi
+
+if [[ "$PC_TYPE" == "1" ]]; then
+    ENABLE_AUTO_LOGOUT=false
+    echo "✓ 개인 PC 모드: 화면 잠금만 사용"
+elif [[ "$PC_TYPE" == "2" ]]; then
+    ENABLE_AUTO_LOGOUT=true
+    echo "✓ 공용 PC 모드: 화면 잠금 + 자동 로그아웃"
+else
+    echo "❌ 잘못된 선택입니다. 1 또는 2를 입력하세요."
+    exit 1
+fi
 
 # -----------------------------------------------------------------------------
 # 설정값 정의 (ISMS 기준)
 # -----------------------------------------------------------------------------
 SCREENSAVER_IDLE_TIME=600      # 화면 보호기 활성화: 10 분 (초)
-AUTO_LOGOUT_TIME=600            # 자동 로그아웃: 10 분 (초)
+AUTO_LOGOUT_TIME=600            # 자동 로그아웃: 10 분 (초, 공용 PC인 경우)
 
 # -----------------------------------------------------------------------------
 # 1. 화면 보호기 설정
@@ -49,56 +77,42 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 2. 자동 로그아웃 설정
+# 2. 자동 로그아웃 설정 (PC 유형에 따라)
 # -----------------------------------------------------------------------------
 echo ""
 echo "[2/3] 자동 로그아웃 설정 중..."
 
-# 시스템 전체 자동 로그아웃 설정
-defaults write /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay -int $AUTO_LOGOUT_TIME
-
-# 결과 검증
-ACTUAL_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "0")
-if [[ "$ACTUAL_LOGOUT" -eq "$AUTO_LOGOUT_TIME" ]]; then
-    echo "✅ 자동 로그아웃 시간: $((AUTO_LOGOUT_TIME/60)) 분"
+if [[ "$ENABLE_AUTO_LOGOUT" == true ]]; then
+    # 공용 PC: 자동 로그아웃 활성화
+    LOGOUT_RESULT=$(defaults write /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay -int $AUTO_LOGOUT_TIME 2>&1)
+    if [[ $? -eq 0 ]]; then
+        echo "✅ 자동 로그아웃 활성화: $((AUTO_LOGOUT_TIME/60)) 분 (공용 PC)"
+    else
+        echo "❌ 자동 로그아웃 설정 실패: $LOGOUT_RESULT"
+    fi
 else
-    echo "❌ 자동 로그아웃 설정 실패 (현재값: $ACTUAL_LOGOUT)"
+    # 개인 PC: 자동 로그아웃 비활성화
+    # 먼저 설정이 존재하는지 확인
+    CURRENT_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "")
+    if [[ -n "$CURRENT_LOGOUT" ]]; then
+        # 설정이 존재하면 제거
+        LOGOUT_RESULT=$(defaults delete /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>&1)
+        if [[ $? -eq 0 ]]; then
+            echo "✅ 자동 로그아웃 비활성화 (개인 PC - 화면 잠금만 사용)"
+        else
+            echo "⚠️  자동 로그아웃 설정 제거 실패: $LOGOUT_RESULT"
+        fi
+    else
+        # 이미 설정이 없는 경우
+        echo "✅ 자동 로그아웃이 이미 비활성화되어 있음 (개인 PC)"
+    fi
 fi
 
 # -----------------------------------------------------------------------------
-# 3. 추가 보안 설정
+# 3. SSH 세션 타임아웃 설정 (선택사항)
 # -----------------------------------------------------------------------------
 echo ""
-echo "[3/3] 추가 보안 설정 중..."
-
-# 자동 로그인 비활성화
-defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true
-
-# 빠른 사용자 전환 시 로그인 창 표시
-defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool false
-
-echo "✅ 자동 로그인 비활성화됨"
-echo "✅ 빠른 사용자 전환 제한됨"
-
-# -----------------------------------------------------------------------------
-# 터미널/SSH 세션 타임아웃 설정
-# -----------------------------------------------------------------------------
-echo ""
-echo "[추가] 터미널 세션 타임아웃 설정..."
-
-# 사용자 프로필에 TMOUT 추가
-PROFILE_FILES=("$CURRENT_USER_HOME/.zshrc" "$CURRENT_USER_HOME/.bash_profile" "$CURRENT_USER_HOME/.bashrc")
-
-for PROFILE in "${PROFILE_FILES[@]}"; do
-    if [[ -f "$PROFILE" ]]; then
-        # 기존 TMOUT 설정 제거
-        sed -i '' '/^export TMOUT=/d' "$PROFILE" 2>/dev/null || true
-        # 새 TMOUT 설정 추가
-        echo "export TMOUT=$AUTO_LOGOUT_TIME" >> "$PROFILE"
-        chown "$CURRENT_USER" "$PROFILE"
-        echo "✅ $PROFILE 에 TMOUT 설정 추가됨"
-    fi
-done
+echo "[3/3] SSH 세션 타임아웃 설정..."
 
 # SSH 서버 설정 (SSH 가 활성화된 경우)
 if [[ -f /etc/ssh/sshd_config ]]; then
@@ -137,17 +151,27 @@ echo "  암호 요청: 시스템 설정 > 잠금 화면에서 직접 확인"
 
 echo ""
 echo "[자동 로그아웃 설정]"
-echo "  자동 로그아웃: $(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo '미설정') 초"
+LOGOUT_VAL=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo '비활성화')
+if [[ "$LOGOUT_VAL" == "비활성화" ]]; then
+    echo "  자동 로그아웃: 비활성화 (개인 PC - 화면 잠금만 사용)"
+else
+    echo "  자동 로그아웃: $LOGOUT_VAL 초 (공용 PC)"
+fi
 
 echo ""
 echo "============================================="
 echo "ISMS 화면 잠금 설정 요약"
 echo "============================================="
-echo "• 화면 보호기 활성화: 10 분"
-echo "• 자동 로그아웃: 10 분"
-echo "• 자동 로그인: 비활성화"
-echo "• 터미널 세션 타임아웃: 10 분"
-echo "• SSH 세션 타임아웃: 10 분"
+if [[ "$ENABLE_AUTO_LOGOUT" == true ]]; then
+    echo "• PC 유형: 공용 PC"
+    echo "• 화면 보호기 활성화: 10 분"
+    echo "• 자동 로그아웃: 10 분"
+else
+    echo "• PC 유형: 개인 PC"
+    echo "• 화면 보호기 활성화: 10 분"
+    echo "• 자동 로그아웃: 비활성화 (화면 잠금만 사용)"
+fi
+echo "• SSH 세션 타임아웃: 10 분 (SSH 활성화 시)"
 echo ""
 echo "⚠️  수동 설정 필요:"
 echo "   시스템 설정 > 잠금 화면 > '화면 보호기 시작 후 암호 요구' → '즉시' 선택"

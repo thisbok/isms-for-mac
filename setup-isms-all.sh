@@ -152,7 +152,7 @@ create_backup() {
         # macOS 26: askForPassword, askForPasswordDelay 는 plist 에 저장되지 않음
     } > "$BACKUP_DIR/screensaver.txt"
 
-    # 4. 자동 로그아웃 설정 백업
+    # 4. 자동 로그아웃 설정 백업 (비활성화됨 - 화면 잠금만 사용)
     log_info "자동 로그아웃 설정 백업 중..."
     {
         echo "AutoLogOutDelay=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo '__NOT_SET__')"
@@ -226,12 +226,117 @@ echo -e "${CYAN}📁 백업 디렉토리: $BACKUP_DIR${NC}"
 echo -e "${CYAN}📋 로그 파일: $LOG_FILE${NC}"
 echo ""
 
+# PC 유형 확인
+echo -e "${CYAN}=== PC 유형 선택 ===${NC}"
+echo ""
+echo "1) 개인 PC - 화면 잠금만 적용 (자동 로그아웃 없음)"
+echo "2) 공용 PC - 화면 잠금 + 자동 로그아웃 적용"
+echo ""
+read -p "PC 유형을 선택하세요 (1 또는 2): " PC_TYPE
+
+if [[ "$PC_TYPE" == "1" ]]; then
+    ENABLE_AUTO_LOGOUT=false
+    log_info "개인 PC 모드 선택: 자동 로그아웃 비활성화"
+    echo -e "${GREEN}✓ 개인 PC 모드: 화면 잠금만 사용${NC}"
+elif [[ "$PC_TYPE" == "2" ]]; then
+    ENABLE_AUTO_LOGOUT=true
+    log_info "공용 PC 모드 선택: 자동 로그아웃 활성화"
+    echo -e "${YELLOW}✓ 공용 PC 모드: 화면 잠금 + 자동 로그아웃${NC}"
+else
+    log_error "잘못된 선택: $PC_TYPE"
+    echo -e "${RED}❌ 잘못된 선택입니다. 1 또는 2를 입력하세요.${NC}"
+    exit 1
+fi
+
+echo ""
+
 # 사용자 확인
 read -p "모든 ISMS 보안 설정을 적용하시겠습니까? (y/n): " CONFIRM
 if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
     log_warn "사용자가 설정을 취소했습니다."
     echo "설정이 취소되었습니다."
     exit 0
+fi
+
+echo ""
+
+# =============================================================================
+# 현재 상태 점검
+# =============================================================================
+log_section "현재 보안 상태 점검"
+echo -e "${BLUE}설정 전 현재 상태를 확인합니다...${NC}"
+echo ""
+
+# 점검 결과 저장
+NEEDS_PASSWORD_POLICY=false
+NEEDS_FIREWALL=false
+NEEDS_SCREEN_LOCK=false
+NEEDS_AUTO_LOGOUT=false
+
+# 1. 패스워드 정책 확인
+CURRENT_POLICY=$(pwpolicy -getglobalpolicy 2>/dev/null || echo "")
+if [[ -z "$CURRENT_POLICY" ]] || ! echo "$CURRENT_POLICY" | grep -q "minChars"; then
+    echo -e "${YELLOW}○${NC} 패스워드 정책: 미설정 → 설정 필요"
+    NEEDS_PASSWORD_POLICY=true
+else
+    echo -e "${GREEN}●${NC} 패스워드 정책: 이미 설정됨"
+fi
+
+# 2. 방화벽 확인
+FW_CMD="/usr/libexec/ApplicationFirewall/socketfilterfw"
+FW_STATE=$($FW_CMD --getglobalstate 2>/dev/null || echo "")
+if echo "$FW_STATE" | grep -qi "enabled\| on"; then
+    echo -e "${GREEN}●${NC} 방화벽: 이미 활성화됨"
+else
+    echo -e "${YELLOW}○${NC} 방화벽: 비활성화 → 활성화 필요"
+    NEEDS_FIREWALL=true
+fi
+
+# 3. 화면 보호기 확인
+CURRENT_USER=$(stat -f "%Su" /dev/console)
+CURRENT_IDLE=$(sudo -u "$CURRENT_USER" defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo "0")
+if [[ "$CURRENT_IDLE" == "600" ]]; then
+    echo -e "${GREEN}●${NC} 화면 보호기: 10분으로 설정됨"
+else
+    echo -e "${YELLOW}○${NC} 화면 보호기: 미설정 (현재: ${CURRENT_IDLE}초) → 설정 필요"
+    NEEDS_SCREEN_LOCK=true
+fi
+
+# 4. 자동 로그아웃 확인 (PC 유형에 따라)
+CURRENT_AUTO_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "0")
+if [[ "$ENABLE_AUTO_LOGOUT" == true ]]; then
+    if [[ "$CURRENT_AUTO_LOGOUT" == "600" ]]; then
+        echo -e "${GREEN}●${NC} 자동 로그아웃: 10분으로 설정됨 (공용 PC)"
+    else
+        echo -e "${YELLOW}○${NC} 자동 로그아웃: 미설정 (공용 PC) → 설정 필요"
+        NEEDS_AUTO_LOGOUT=true
+    fi
+else
+    if [[ "$CURRENT_AUTO_LOGOUT" == "0" ]]; then
+        echo -e "${GREEN}●${NC} 자동 로그아웃: 비활성화됨 (개인 PC)"
+    else
+        echo -e "${YELLOW}○${NC} 자동 로그아웃: 활성화됨 (개인 PC) → 비활성화 필요"
+        NEEDS_AUTO_LOGOUT=true
+    fi
+fi
+
+echo ""
+
+# 모든 설정이 완료되어 있는지 확인
+if [[ "$NEEDS_PASSWORD_POLICY" == false ]] && \
+   [[ "$NEEDS_FIREWALL" == false ]] && \
+   [[ "$NEEDS_SCREEN_LOCK" == false ]] && \
+   [[ "$NEEDS_AUTO_LOGOUT" == false ]]; then
+    echo -e "${GREEN}✅ 모든 주요 보안 설정이 이미 완료되어 있습니다!${NC}"
+    echo ""
+    read -p "그래도 설정을 다시 적용하시겠습니까? (y/n): " REAPPLY
+    if [[ "$REAPPLY" != "y" && "$REAPPLY" != "Y" ]]; then
+        echo ""
+        echo "설정을 건너뛰고 보안 상태 점검을 실행합니다..."
+        echo ""
+        "$SCRIPT_DIR/check-security-status.sh"
+        exit 0
+    fi
 fi
 
 echo ""
@@ -243,30 +348,35 @@ create_backup
 # 1. 패스워드 정책 설정
 # =============================================================================
 log_section "1/10 패스워드 정책 설정"
-if [[ -f "$SCRIPT_DIR/setup-password-policy.sh" ]]; then
-    PWPOLICY_RESULT=$(bash "$SCRIPT_DIR/setup-password-policy.sh" 2>&1)
-    PWPOLICY_EXIT=$?
+if [[ "$NEEDS_PASSWORD_POLICY" == false ]]; then
+    log_info "패스워드 정책이 이미 설정되어 있습니다 - 건너뜀"
+    echo -e "${BLUE}[INFO]${NC} 패스워드 정책이 이미 설정되어 있습니다 - 건너뜀"
 else
-    log_info "패스워드 정책 직접 설정..."
-    PWPOLICY_RESULT=$(pwpolicy -setglobalpolicy \
-    "minChars=9 \
-    requiresAlpha=1 \
-    requiresNumeric=1 \
-    requiresSymbol=1 \
-    requiresMixedCase=1 \
-    maxMinutesUntilChangePassword=129600 \
-    minMinutesUntilChangePassword=1440 \
-    usingHistory=12 \
-    maxFailedLoginAttempts=5 \
-    minutesUntilFailedLoginReset=30" 2>&1)
-    PWPOLICY_EXIT=$?
-fi
-if [[ $PWPOLICY_EXIT -eq 0 ]]; then
-    log_success "패스워드 정책 설정 완료"
-    echo -e "${GREEN}✅ 패스워드 정책 설정 완료${NC}"
-else
-    log_error "패스워드 정책 설정 실패: $PWPOLICY_RESULT"
-    echo -e "${RED}❌ 패스워드 정책 설정 실패: $PWPOLICY_RESULT${NC}"
+    if [[ -f "$SCRIPT_DIR/setup-password-policy.sh" ]]; then
+        PWPOLICY_RESULT=$(bash "$SCRIPT_DIR/setup-password-policy.sh" 2>&1)
+        PWPOLICY_EXIT=$?
+    else
+        log_info "패스워드 정책 직접 설정..."
+        PWPOLICY_RESULT=$(pwpolicy -setglobalpolicy \
+        "minChars=9 \
+        requiresAlpha=1 \
+        requiresNumeric=1 \
+        requiresSymbol=1 \
+        requiresMixedCase=1 \
+        maxMinutesUntilChangePassword=129600 \
+        minMinutesUntilChangePassword=1440 \
+        usingHistory=12 \
+        maxFailedLoginAttempts=5 \
+        minutesUntilFailedLoginReset=30" 2>&1)
+        PWPOLICY_EXIT=$?
+    fi
+    if [[ $PWPOLICY_EXIT -eq 0 ]]; then
+        log_success "패스워드 정책 설정 완료"
+        echo -e "${GREEN}✅ 패스워드 정책 설정 완료${NC}"
+    else
+        log_error "패스워드 정책 설정 실패: $PWPOLICY_RESULT"
+        echo -e "${RED}❌ 패스워드 정책 설정 실패: $PWPOLICY_RESULT${NC}"
+    fi
 fi
 echo ""
 
@@ -276,76 +386,106 @@ echo ""
 log_section "2/10 방화벽 설정"
 FW_CMD="/usr/libexec/ApplicationFirewall/socketfilterfw"
 
-# 방화벽 활성화
-FW_GLOBAL_RESULT=$($FW_CMD --setglobalstate on 2>&1)
-FW_GLOBAL_EXIT=$?
-if [[ $FW_GLOBAL_EXIT -ne 0 ]]; then
-    log_error "방화벽 활성화 실패: $FW_GLOBAL_RESULT"
-    echo -e "${RED}❌ 방화벽 활성화 실패: $FW_GLOBAL_RESULT${NC}"
-fi
+if [[ "$NEEDS_FIREWALL" == false ]]; then
+    log_info "방화벽이 이미 활성화되어 있습니다 - 건너뜀"
+    echo -e "${BLUE}[INFO]${NC} 방화벽이 이미 활성화되어 있습니다 - 건너뜀"
+else
+    # 방화벽 활성화
+    FW_GLOBAL_RESULT=$($FW_CMD --setglobalstate on 2>&1)
+    FW_GLOBAL_EXIT=$?
+    if [[ $FW_GLOBAL_EXIT -ne 0 ]]; then
+        log_error "방화벽 활성화 실패: $FW_GLOBAL_RESULT"
+        echo -e "${RED}❌ 방화벽 활성화 실패: $FW_GLOBAL_RESULT${NC}"
+    fi
 
-# 스텔스 모드 활성화
-FW_STEALTH_RESULT=$($FW_CMD --setstealthmode on 2>&1)
-FW_STEALTH_EXIT=$?
-if [[ $FW_STEALTH_EXIT -ne 0 ]]; then
-    log_error "스텔스 모드 활성화 실패: $FW_STEALTH_RESULT"
-    echo -e "${RED}❌ 스텔스 모드 활성화 실패: $FW_STEALTH_RESULT${NC}"
+    # 스텔스 모드 활성화
+    FW_STEALTH_RESULT=$($FW_CMD --setstealthmode on 2>&1)
+    FW_STEALTH_EXIT=$?
+    if [[ $FW_STEALTH_EXIT -ne 0 ]]; then
+        log_error "스텔스 모드 활성화 실패: $FW_STEALTH_RESULT"
+        echo -e "${RED}❌ 스텔스 모드 활성화 실패: $FW_STEALTH_RESULT${NC}"
+    fi
+
+    # 결과 검증
+    FW_OK=true
+    if ! $FW_CMD --getglobalstate 2>/dev/null | grep -qi "enabled\| on"; then
+        FW_OK=false
+    fi
+    if ! $FW_CMD --getstealthmode 2>/dev/null | grep -qi "enabled\| on"; then
+        FW_OK=false
+    fi
+    if $FW_OK; then
+        echo -e "${GREEN}✅ 방화벽 활성화, 스텔스 모드${NC}"
+    else
+        echo -e "${RED}❌ 방화벽 설정 일부 실패 - check-security-status.sh 로 확인 필요${NC}"
+    fi
 fi
 # macOS 26: --setloggingmode 제거됨, 로깅은 기본 활성화
-# 결과 검증
-FW_CMD="/usr/libexec/ApplicationFirewall/socketfilterfw"
-FW_OK=true
-if ! $FW_CMD --getglobalstate 2>/dev/null | grep -qi "enabled\| on"; then
-    FW_OK=false
-fi
-if ! $FW_CMD --getstealthmode 2>/dev/null | grep -qi "enabled\| on"; then
-    FW_OK=false
-fi
-if $FW_OK; then
-    echo -e "${GREEN}✅ 방화벽 활성화, 스텔스 모드${NC}"
-else
-    echo -e "${RED}❌ 방화벽 설정 일부 실패 - check-security-status.sh 로 확인 필요${NC}"
-fi
 echo -e "${BLUE}[INFO] 방화벽 로깅: macOS 26 에서 기본 활성화됨${NC}"
 echo ""
 
 # =============================================================================
-# 3. 화면 잠금 및 자동 로그아웃 설정
+# 3. 화면 잠금 설정
 # =============================================================================
-log_section "3/10 화면 잠금 및 자동 로그아웃 설정"
+log_section "3/10 화면 잠금 설정"
 CURRENT_USER=$(stat -f "%Su" /dev/console)
 
 # 화면 보호기 시간 설정
-SCREENSAVER_RESULT=$(sudo -u "$CURRENT_USER" defaults -currentHost write com.apple.screensaver idleTime -int 600 2>&1)
-SCREENSAVER_EXIT=$?
-if [[ $SCREENSAVER_EXIT -ne 0 ]]; then
-    log_error "화면 보호기 설정 실패: $SCREENSAVER_RESULT"
-    echo -e "${RED}❌ 화면 보호기 설정 실패: $SCREENSAVER_RESULT${NC}"
+if [[ "$NEEDS_SCREEN_LOCK" == false ]]; then
+    log_info "화면 보호기가 이미 설정되어 있습니다 - 건너뜀"
+    echo -e "${BLUE}[INFO]${NC} 화면 보호기가 이미 설정되어 있습니다 - 건너뜀"
+else
+    SCREENSAVER_RESULT=$(sudo -u "$CURRENT_USER" defaults -currentHost write com.apple.screensaver idleTime -int 600 2>&1)
+    SCREENSAVER_EXIT=$?
+    if [[ $SCREENSAVER_EXIT -ne 0 ]]; then
+        log_error "화면 보호기 설정 실패: $SCREENSAVER_RESULT"
+        echo -e "${RED}❌ 화면 보호기 설정 실패: $SCREENSAVER_RESULT${NC}"
+    else
+        echo -e "${GREEN}✅ 화면 보호기 10분으로 설정됨${NC}"
+    fi
 fi
 
-# 자동 로그아웃 설정
+# 자동 로그아웃 설정 (PC 유형에 따라)
 # macOS 26: askForPassword, askForPasswordDelay 는 시스템 설정에서만 변경 가능
-AUTOLOGOUT_RESULT=$(defaults write /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay -int 600 2>&1)
-AUTOLOGOUT_EXIT=$?
-if [[ $AUTOLOGOUT_EXIT -ne 0 ]]; then
-    log_error "자동 로그아웃 설정 실패: $AUTOLOGOUT_RESULT"
-    echo -e "${RED}❌ 자동 로그아웃 설정 실패: $AUTOLOGOUT_RESULT${NC}"
-fi
-# 결과 검증
-CURRENT_USER=$(stat -f "%Su" /dev/console)
-SCREEN_OK=true
-ACTUAL_IDLE=$(sudo -u "$CURRENT_USER" defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo "0")
-ACTUAL_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "0")
-if [[ "$ACTUAL_IDLE" -ne 600 ]]; then
-    SCREEN_OK=false
-fi
-if [[ "$ACTUAL_LOGOUT" -ne 600 ]]; then
-    SCREEN_OK=false
-fi
-if $SCREEN_OK; then
-    echo -e "${GREEN}✅ 화면 보호기 10 분, 자동 로그아웃 10 분${NC}"
+if [[ "$NEEDS_AUTO_LOGOUT" == false ]]; then
+    if [[ "$ENABLE_AUTO_LOGOUT" == true ]]; then
+        log_info "자동 로그아웃이 이미 설정되어 있습니다 (공용 PC) - 건너뜀"
+        echo -e "${BLUE}[INFO]${NC} 자동 로그아웃이 이미 설정되어 있습니다 (공용 PC) - 건너뜀"
+    else
+        log_info "자동 로그아웃이 이미 비활성화되어 있습니다 (개인 PC) - 건너뜀"
+        echo -e "${BLUE}[INFO]${NC} 자동 로그아웃이 이미 비활성화되어 있습니다 (개인 PC) - 건너뜀"
+    fi
 else
-    echo -e "${RED}❌ 화면 잠금 설정 일부 실패 (화면보호기: ${ACTUAL_IDLE}초, 로그아웃: ${ACTUAL_LOGOUT}초)${NC}"
+    if [[ "$ENABLE_AUTO_LOGOUT" == true ]]; then
+        log_info "자동 로그아웃 활성화 중 (공용 PC)..."
+        AUTOLOGOUT_RESULT=$(defaults write /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay -int 600 2>&1)
+        if [[ $? -eq 0 ]]; then
+            log_info "자동 로그아웃 10분으로 설정됨"
+            echo -e "${GREEN}✅ 자동 로그아웃 10분으로 설정됨 (공용 PC)${NC}"
+        else
+            log_warn "자동 로그아웃 설정 실패: $AUTOLOGOUT_RESULT"
+            echo -e "${RED}❌ 자동 로그아웃 설정 실패${NC}"
+        fi
+    else
+        log_info "자동 로그아웃 비활성화 중 (개인 PC)..."
+        # 먼저 설정이 존재하는지 확인
+        CURRENT_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "")
+        if [[ -n "$CURRENT_LOGOUT" ]]; then
+            # 설정이 존재하면 제거
+            AUTOLOGOUT_RESULT=$(defaults delete /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>&1)
+            if [[ $? -eq 0 ]]; then
+                log_info "자동 로그아웃 비활성화됨"
+                echo -e "${GREEN}✅ 자동 로그아웃 비활성화됨 (개인 PC)${NC}"
+            else
+                log_warn "자동 로그아웃 설정 제거 실패: $AUTOLOGOUT_RESULT"
+                echo -e "${RED}❌ 자동 로그아웃 설정 제거 실패${NC}"
+            fi
+        else
+            # 이미 설정이 없는 경우
+            log_info "자동 로그아웃이 이미 비활성화되어 있음"
+            echo -e "${GREEN}✅ 자동 로그아웃이 이미 비활성화되어 있음 (개인 PC)${NC}"
+        fi
+    fi
 fi
 
 # 화면 잠금 암호 요청 상태 확인

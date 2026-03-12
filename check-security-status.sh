@@ -282,18 +282,20 @@ check_audit() {
 }
 
 # =============================================================================
-# 7. 자동 로그아웃 점검
+# 7. 자동 로그아웃 점검 (PC 유형에 따라)
 # =============================================================================
 check_auto_logout() {
     print_header "7. 자동 로그아웃 설정 점검"
 
     AUTO_LOGOUT=$(defaults read /Library/Preferences/.GlobalPreferences com.apple.autologout.AutoLogOutDelay 2>/dev/null || echo "0")
+
     if [[ "$AUTO_LOGOUT" -gt 0 && "$AUTO_LOGOUT" -le 600 ]]; then
-        print_pass "자동 로그아웃 설정: $((AUTO_LOGOUT/60)) 분"
+        print_pass "자동 로그아웃 설정: $((AUTO_LOGOUT/60)) 분 (공용 PC)"
     elif [[ "$AUTO_LOGOUT" -gt 600 ]]; then
         print_warn "자동 로그아웃 시간이 10 분을 초과: $((AUTO_LOGOUT/60)) 분"
     else
-        print_warn "자동 로그아웃이 설정되지 않았습니다"
+        print_info "자동 로그아웃 비활성화 (개인 PC - 화면 잠금만 사용)"
+        print_info "→ 공용 PC인 경우: 자동 로그아웃 10분 설정 권장"
     fi
 }
 
