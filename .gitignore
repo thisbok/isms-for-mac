@@ -1,0 +1,20 @@
+# 백업 및 로그
+backups/
+logs/
+
+# macOS
+.DS_Store
+._*
+
+# 임시 파일
+*.tmp
+*.bak
+*.swp
+*~
+
+# IDE
+.idea/
+.vscode/
+*.sublime-*
+
+CLAUDE.md
