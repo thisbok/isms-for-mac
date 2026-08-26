@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(chmod +x setup-password-policy-relaxed.sh)",
+      "Bash(bash -n setup-password-policy-relaxed.sh)"
+    ]
+  }
+}
