@@ -44,6 +44,11 @@ echo "[1/3] 글로벌 패스워드 정책 설정 중..."
 # - 계정 잠금: 5 회 실패 시 잠금
 # - 잠금 해제 시간: 15 분
 
+# -setglobalpolicy 는 기존 키에 병합되므로, 엄격 버전이 남긴 키
+# (requiresMixedCase, requiresSymbol, usingHistory, maxMinutesUntilChangePassword)
+# 를 먼저 지워야 완화가 실제로 적용된다.
+pwpolicy -clearaccountpolicies
+
 pwpolicy -setglobalpolicy \
 "minChars=8 \
 requiresAlpha=1 \
